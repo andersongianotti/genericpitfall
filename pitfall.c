@@ -125,6 +125,7 @@ typedef struct {
     float h;               /* altura atual (agacha encolhe) */
     float vineX, vineY;    /* ponto de ancoragem do cipó */
     float vineLen, vineAng, vineAngVel;
+    float ladderX;         /* posicao x da escada em que esta */
     int facing;
     float animT;
 } Player;
@@ -288,7 +289,7 @@ static void updatePlayer(void) {
         float vy = (down ? 3.0f : 0.0f) - (up ? 3.0f : 0.0f);
         player.y += vy;
         /* gruda no eixo da escada */
-        player.x += (ladders[0].x - PW / 2 - player.x) * 0.3f;
+        player.x += (player.ladderX - PW / 2 - player.x) * 0.3f;
         if (jump) {
             /* pula para fora */
             player.onLadder = 0;
@@ -359,8 +360,9 @@ static void updatePlayer(void) {
             for (unsigned i = 0; i < NLADDERS; i++) {
                 Ladder *l = &ladders[i];
                 float pcx = player.x + PW / 2;
-                if (fabsf(pcx - l->x) < 16 && player.y + player.h / 2 > l->yTop && player.y < l->yBottom) {
+                if (fabsf(pcx - l->x) < 20 && player.y + player.h / 2 > l->yTop && player.y < l->yBottom) {
                     player.onLadder = 1;
+                    player.ladderX = l->x;
                     player.vx = player.vy = 0;
                     /* limpa perigos perto da escada para nao morrer ao descer/sair */
                     for (int hi = 0; hi < 64; hi++) {
@@ -639,12 +641,15 @@ static void drawLadders(HDC hdc, int cam) {
         int x = (int)(l->x - cam);
         if (x < -20 || x > SCREEN_W + 20) continue;
         int y1 = (int)(l->yTop - cy), y2 = (int)(l->yBottom - cy);
-        /* trilhos */
-        rect(hdc, x - 6, y1, 4, y2 - y1, RGB(120, 80, 40));
-        rect(hdc, x + 2, y1, 4, y2 - y1, RGB(120, 80, 40));
+        /* entrada escura no chao: parece um buraco com a escada descendo */
+        rect(hdc, x - 15, (int)(470 - cy), 30, 78, RGB(12, 9, 7));
+        rect(hdc, x - 15, (int)(470 - cy), 30, 10, RGB(20, 15, 11));
+        /* trilhos mais grossos e claros */
+        rect(hdc, x - 7, y1, 5, y2 - y1, RGB(165, 115, 60));
+        rect(hdc, x + 2, y1, 5, y2 - y1, RGB(165, 115, 60));
         /* degraus */
         for (int y = y1; y < y2; y += 16)
-            rect(hdc, x - 6, y, 12, 4, RGB(150, 105, 55));
+            rect(hdc, x - 7, y, 14, 5, RGB(195, 145, 75));
     }
 }
 
