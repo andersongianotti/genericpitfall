@@ -10,7 +10,7 @@ Você é um explorador na selva: corra, pule, balance nos cipós, desvie de jaca
 |---|---|
 | `←` / `→` ou `A` / `D` | Mover |
 | `Espaço`, `↑` ou `W` | Pular — perto de um cipó, agarra e balança |
-| `↓` (seta para baixo) | Agachar — desvie de passarinhos |
+| `↓` (seta para baixo) | Agachar — desvie de passarinhos e morcegos |
 | `Esc` | Sair |
 | `Enter` | Reiniciar (telas de fim de jogo / vitória) |
 
@@ -19,19 +19,27 @@ Você é um explorador na selva: corra, pule, balance nos cipós, desvie de jaca
 - **Troncos rolando** atravessam o chão — pule por cima deles
 - **Passarinhos** voam baixo em sua direção — **agache** (`↓`) para passar embaixo
 - **Morcegos** na caverna voam na sua direção — **agache** para passar embaixo
-- Jacarés, escorpiões, troncos, pássaros e morcegos todos custam uma vida
+- Troncos, pássaros, morcegos, escorpiões e jacarés (se você encostar neles) custam uma vida
+
+### Jacarés e lagos
+
+- Os **jacarés só vivem na água** dos lagos
+- Pouse **em cima** de um jacaré caindo de cima para montá-lo — ele vira uma plataforma que se move
+- Use os jacarés como **ponte** para atravessar os lagos (o lago grande tem uma ilha no meio)
+- Ande até a borda do jacaré e **pule** para a margem ou para a ilha — se andar para fora, você cai na água
 
 ### A caverna
 
-- No meio do nível existe uma **escada** descendo para uma caverna subterrânea
+- No meio do nível existem **escadas** descendo para uma caverna subterrânea
 - Suba e desça pela escada normalmente (use `↑`/`↓` ou `W`/`S`)
 - Dentro da caverna: **escorpiões** para pular e **morcegos** para agachar
+- De baixo da terra você consegue **ver o piso da superfície** acima, como no Pitfall original
 - O fundo da tela apaga ao entrar — use a escada para voltar à superfície
 
 ### Dicas
 
 - Os **cipós** ficam sobre abismos e gaps fundos: pule na direção deles para agarrar e use `←`/`→` para balançar, `Espaço` para soltar com impulso.
-- **Jacarés** patrulham a água; **escorpiões** andam nas plataformas — encostar custa uma vida.
+- **Jacarés** só nadam nos lagos — monte neles para atravessar a água; **escorpiões** andam nas plataformas — encostar custa uma vida.
 - Cada gema vale **100 pontos**, o tesouro no final vale **1000**.
 - Você tem **3 vidas**.
 

@@ -35,6 +35,8 @@ typedef struct { float x, yTop, yBottom; } Ladder;
 /* escada que desce do chao (y~480) ate o piso da caverna (y~780) */
 static Ladder ladders[] = {
     {4880, 430, 800},
+    {5350, 430, 800},
+    {5740, 430, 800},
 };
 #define NLADDERS (sizeof(ladders)/sizeof(ladders[0]))
 
@@ -45,16 +47,17 @@ typedef struct { float x, y, taken; } Gem;
 
 static Platform platforms[] = {
     /* chão inicial */
-    {0,   480, 700, 60, 0},
-    /* gap de água 1 com jacaré */
-    {780, 480, 620, 60, 0},
+    {0,   480, 620, 60, 0},
+    /* lago 1 (gap 620-820) com jacaré */
+    {820, 480, 580, 60, 0},
     /* plataformas elevadas */
     {1500, 400, 140, 20, 1},
     {1720, 330, 140, 20, 1},
     /* trecho com cipós sobre o abismo */
     {2000, 480, 900, 60, 0},
-    /* gap fundo com jacaré */
-    {3050, 500, 550, 40, 0},
+    /* grande lago com ilha central e jacarés nas duas margens de água */
+    {2900, 480, 280, 60, 0},
+    {3180, 500, 260, 40, 0},   /* ilha central do lago */
     {3700, 480, 700, 60, 0},
     /* plataformas de pedra */
     {3800, 380, 160, 24, 2},
@@ -81,13 +84,14 @@ static Vine vines[] = {
 #define NVINES (sizeof(vines)/sizeof(vines[0]))
 
 static Enemy enemies[] = {
-    {900,  430, 40, 24, 820,  1120, 1.2f, 1, 1},  /* jacare agua 1 */
+    {640,  494, 40, 24, 640,  780, 1.2f, 1, 1},  /* jacare lago 1 */
     {1850, 376, 36, 22, 1500, 1640, 1.0f, 1, 1},  /* escorpiao plat 1 */
-    {3200, 466, 40, 22, 3080, 3520, 1.4f, 1, 1},  /* jacare agua 2 */
+    {2930, 494, 40, 24, 2930, 3140, 1.3f, 1, 1},  /* jacare lago grande (esq) */
+    {3470, 494, 40, 24, 3470, 3660, 1.1f, -1, 1}, /* jacare lago grande (dir) */
     {3950, 346, 36, 22, 3820, 4040, 1.1f, 1, 1},  /* escorpiao pedra */
-    {5600, 446, 36, 22, 5400, 5750, 1.3f, 1, 1},  /* escorpiao final */
-    {5100, 756, 36, 24, 4950, 5300, 1.2f, 1, 1},  /* escorpiao caverna 1 */
-    {5450, 756, 36, 24, 5350, 5700, 1.4f, -1, 1}, /* escorpiao caverna 2 */
+    {5400, 446, 36, 22, 5400, 5680, 1.3f, 1, 1},  /* escorpiao final */
+    {5100, 756, 36, 24, 4950, 5250, 1.2f, 1, 1},  /* escorpiao caverna 1 */
+    {5500, 756, 36, 24, 5450, 5680, 1.4f, -1, 1},/* escorpiao caverna 2 */
 };
 #define NENEMY (sizeof(enemies)/sizeof(enemies[0]))
 
@@ -98,6 +102,7 @@ static Gem gems[] = {
     {3300, 300, 0},
     {3880, 330, 0}, {4170, 250, 0}, {4470, 330, 0},
     {4850, 350, 0}, {5150, 300, 0}, {5600, 400, 0}, {5900, 400, 0},
+    {5300, 742, 0}, {5700, 742, 0},   /* gemas na caverna */
 };
 #define NGEM (sizeof(gems)/sizeof(gems[0]))
 
@@ -116,6 +121,7 @@ typedef struct {
     int onVine;
     int crouch;
     int onLadder;
+    int riding;          /* indice do jacare que serve de plataforma, -1 = nenhum */
     float h;               /* altura atual (agacha encolhe) */
     float vineX, vineY;    /* ponto de ancoragem do cipó */
     float vineLen, vineAng, vineAngVel;
@@ -239,6 +245,7 @@ static void resetPlayer(void) {
     player.onVine = 0;
     player.crouch = 0;
     player.onLadder = 0;
+    player.riding = -1;
     player.h = PH;
     player.facing = 1;
     player.animT = 0;
@@ -341,6 +348,7 @@ static void updatePlayer(void) {
         if (jump && player.onGround) {
             player.vy = JUMP_VEL;
             player.onGround = 0;
+            player.riding = -1;
         }
 
         player.vy += GRAVITY;
@@ -416,6 +424,19 @@ static void updatePlayer(void) {
                 }
             }
         }
+        /* jacare em agua funciona como plataforma quando o jogador esta em cima */
+        if (player.riding >= 0) {
+            Enemy *r = &enemies[player.riding];
+            float feet = player.y + player.h;
+            int over = (player.x + PW > r->x && player.x < r->x + r->w);
+            if (player.vy >= 0 && over && feet <= r->y + 10 && feet >= r->y - 8) {
+                player.y = r->y - player.h;
+                player.vy = 0;
+                player.onGround = 1;
+            } else {
+                player.riding = -1; /* saiu da borda ou pulou */
+            }
+        }
         /* caiu no "abismo" (fora das plataformas, abaixo do nível) */
         if (player.y > LEVEL_BOTTOM + 50) killPlayer();
         (void)wasGround;
@@ -443,12 +464,24 @@ static void updateEnemies(void) {
     for (unsigned i = 0; i < NENEMY; i++) {
         Enemy *e = &enemies[i];
         if (!e->alive) continue;
+        float oldX = e->x;
         e->x += e->dir * e->speed;
         if (e->x < e->xMin) { e->x = e->xMin; e->dir = 1; }
         if (e->x + e->w > e->xMax) { e->x = e->xMax - e->w; e->dir = -1; }
-        /* colisão com jogador */
+        /* jogador em cima do jacare e carregado junto */
+        if (player.riding == (int)(e - enemies)) player.x += e->x - oldX;
+        /* colisão com jogador: jacare pode ser montado (pousar em cima) */
         if (overlap(player.x, player.y, PW, player.h, e->x, e->y, e->w, e->h)) {
-            killPlayer();
+            if (e->type == 1 && player.vy > 0 &&
+                player.y + player.h <= e->y + e->h - 4) {
+                /* pousou em cima: vira plataforma */
+                player.y = e->y - player.h;
+                player.vy = 0;
+                player.onGround = 1;
+                player.riding = (int)(e - enemies);
+            } else {
+                killPlayer();
+            }
         }
     }
     /* gemas */
@@ -557,6 +590,19 @@ static void drawBackground(HDC hdc, int cam) {
     }
     /* chão distante */
     rect(hdc, 0, 480 - cy, SCREEN_W, WORLD_H - 480 + cy, RGB(60, 140, 60));
+}
+
+/* faixa de terra entre a superficie e a caverna (estilo Pitfall: da pra ver o piso de cima) */
+static void drawSoil(HDC hdc, int cam) {
+    int cy = (int)camY;
+    if (cy < 60) return;
+    int x1 = (int)(4760 - cam), x2 = (int)(5820 - cam);
+    int y1 = (int)(540 - cy), y2 = (int)(620 - cy);
+    if (x2 < 0 || x1 > SCREEN_W || y2 < 0 || y1 > SCREEN_H) return;
+    if (x1 < 0) x1 = 0; if (x2 > SCREEN_W) x2 = SCREEN_W;
+    if (y1 < 0) y1 = 0; if (y2 > SCREEN_H) y2 = SCREEN_H;
+    rect(hdc, x1, y1, x2 - x1, y2 - y1, RGB(72, 52, 36));
+    rect(hdc, x1, y2 - 6, x2 - x1, 6, RGB(52, 38, 26));
 }
 
 static void drawPlatforms(HDC hdc, int cam) {
@@ -800,6 +846,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             int cam = (int)camX;
             drawBackground(mem, cam);
             drawWater(mem, cam);
+            drawSoil(mem, cam);
             drawPlatforms(mem, cam);
             drawLadders(mem, cam);
             drawVines(mem, cam);
