@@ -31,6 +31,13 @@ typedef struct { float x, y, w, h; int kind; } Platform;
 
 typedef struct { float x, yTop, yBottom; } Vine;
 
+typedef struct { float x, yTop, yBottom; } Ladder;
+/* escada que desce do chao (y~480) ate o piso da caverna (y~780) */
+static Ladder ladders[] = {
+    {4880, 430, 800},
+};
+#define NLADDERS (sizeof(ladders)/sizeof(ladders[0]))
+
 typedef struct { float x, y, w, h, xMin, xMax, speed, dir; int type; int alive; } Enemy;
 /* type 0 = escorpiao (terra), 1 = jacare (agua) */
 
@@ -55,6 +62,11 @@ static Platform platforms[] = {
     {4400, 380, 160, 24, 2},
     /* cipó até o cofre */
     {4500, 480, 1700, 60, 0},
+    /* caverna subterranea (kind 3 = rocha) */
+    {4780, 620, 1040, 40, 3},   /* teto */
+    {4780, 780, 1040, 60, 3},   /* piso */
+    {4760, 600, 40, 240, 3},    /* parede esquerda */
+    {5780, 600, 40, 240, 3},    /* parede direita */
 };
 #define NPLAT (sizeof(platforms)/sizeof(platforms[0]))
 
@@ -74,6 +86,8 @@ static Enemy enemies[] = {
     {3200, 466, 40, 22, 3080, 3520, 1.4f, 1, 1},  /* jacare agua 2 */
     {3950, 346, 36, 22, 3820, 4040, 1.1f, 1, 1},  /* escorpiao pedra */
     {5600, 446, 36, 22, 5400, 5750, 1.3f, 1, 1},  /* escorpiao final */
+    {5100, 756, 36, 24, 4950, 5300, 1.2f, 1, 1},  /* escorpiao caverna 1 */
+    {5450, 756, 36, 24, 5350, 5700, 1.4f, -1, 1}, /* escorpiao caverna 2 */
 };
 #define NENEMY (sizeof(enemies)/sizeof(enemies[0]))
 
@@ -101,6 +115,7 @@ typedef struct {
     int onGround;
     int onVine;
     int crouch;
+    int onLadder;
     float h;               /* altura atual (agacha encolhe) */
     float vineX, vineY;    /* ponto de ancoragem do cipó */
     float vineLen, vineAng, vineAngVel;
@@ -110,6 +125,8 @@ typedef struct {
 
 static Player player;
 static float camX;
+static float camY;
+#define LEVEL_BOTTOM 1000.0f
 static int score, lives, gameState; /* 0=jogando 1=morto 2=venceu 3=gameover */
 static int deathTimer, winTimer;
 static DWORD startTime;
@@ -160,25 +177,48 @@ static void spawnHazard(int type) {
             hz->w = 55; hz->h = 22;
             hz->y = gy - hz->h;
             hz->vx = -(3.2f + (rnd() % 18) / 10.0f); /* rola p/ esquerda */
-        } else {
+        } else if (type == 1) {
             /* passaro: voa baixo, na altura da cabeca */
             hz->w = 26; hz->h = 14;
             hz->y = 415 + (rnd() % 35);  /* 415..449: em pe pega, agachado passa */
             hz->vx = -(4.0f + (rnd() % 30) / 10.0f);
+        } else {
+            /* morcego: so na caverna, altura de cabeca do piso (780) */
+            hz->w = 24; hz->h = 12;
+            hz->y = 736 + (rnd() % 10);  /* fundo 748..757: em pe pega, agachado passa */
+            hz->vx = -(3.0f + (rnd() % 25) / 10.0f);
         }
         return;
     }
 }
 
 static void updateHazards(void) {
-    /* spawna */
-    if (--logTimer <= 0) {
-        logTimer = 260 + (rnd() % 220);
-        spawnHazard(0);
+    /* spawna troncos/passaros so na superficie */
+    if (camY < 150) {
+        if (--logTimer <= 0) {
+            logTimer = 260 + (rnd() % 220);
+            spawnHazard(0);
+        }
+        if (--birdTimer <= 0) {
+            birdTimer = 320 + (rnd() % 300);
+            spawnHazard(1);
+        }
     }
-    if (--birdTimer <= 0) {
-        birdTimer = 320 + (rnd() % 300);
-        spawnHazard(1);
+    /* morcegos: so quando o jogador esta na caverna */
+    static int batTimer = 120;
+    if (camY > 150 && --batTimer <= 0) {
+        batTimer = 200 + (rnd() % 200);
+        /* nasce dentro da caverna (x 4950..5750) */
+        for (int i = 0; i < 64; i++) {
+            if (hazards[i].alive) continue;
+            Hazard *hz = &hazards[i];
+            hz->alive = 1; hz->type = 2;
+            hz->x = 5000 + (rnd() % 700);
+            hz->w = 24; hz->h = 12;
+            hz->y = 736 + (rnd() % 10);  /* fundo 748..757: em pe pega, agachado passa */
+            hz->vx = -(3.0f + (rnd() % 25) / 10.0f);
+            break;
+        }
     }
     for (int i = 0; i < 64; i++) {
         Hazard *hz = &hazards[i];
@@ -198,10 +238,12 @@ static void resetPlayer(void) {
     player.onGround = 0;
     player.onVine = 0;
     player.crouch = 0;
+    player.onLadder = 0;
     player.h = PH;
     player.facing = 1;
     player.animT = 0;
     camX = 0;
+    camY = 0;
 }
 
 static void killPlayer(void) {
@@ -224,16 +266,42 @@ static void updatePlayer(void) {
     int right = (GetAsyncKeyState(VK_RIGHT) || GetAsyncKeyState('D')) ? 1 : 0;
     int jump  = (GetAsyncKeyState(VK_SPACE) || GetAsyncKeyState(VK_UP) || GetAsyncKeyState('W')) ? 1 : 0;
     int down  = (GetAsyncKeyState(VK_DOWN)) ? 1 : 0;
+    int up    = (GetAsyncKeyState(VK_UP) || GetAsyncKeyState('W')) ? 1 : 0;
 
     /* agachar: so no chao; pular levanta */
-    if (!player.onVine) {
+    if (!player.onVine && !player.onLadder) {
         if (jump && player.onGround) player.crouch = 0;
         else if (down && player.onGround && player.vy >= 0) player.crouch = 1;
         else if (!down) player.crouch = 0;
         player.h = player.crouch ? PH_CROUCH : PH;
     }
 
-    if (player.onVine) {
+    if (player.onLadder) {
+        /* escada: sobe/desce livre, sem gravidade */
+        float vy = (down ? 3.0f : 0.0f) - (up ? 3.0f : 0.0f);
+        player.y += vy;
+        /* gruda no eixo da escada */
+        player.x += (ladders[0].x - PW / 2 - player.x) * 0.3f;
+        if (jump) {
+            /* pula para fora */
+            player.onLadder = 0;
+            player.vy = -9.0f;
+            player.vx = (right - left) * MOVE_SPEED;
+        } else if (player.y + player.h <= 480.0f && vy < 0) {
+            /* chegou na superficie */
+            player.y = 480.0f - player.h;
+            player.onLadder = 0;
+            player.onGround = 1;
+            player.vy = 0;
+        } else if (player.y >= 780.0f - player.h && vy > 0) {
+            /* chegou no piso da caverna */
+            player.y = 780.0f - player.h;
+            player.onLadder = 0;
+            player.onGround = 1;
+            player.vy = 0;
+        }
+        player.animT += 0.08f;
+    } else if (player.onVine) {
         /* pêndulo no cipó */
         float torque = (right - left) * 0.35f;
         player.vineAngVel += (GRAVITY / player.vineLen) * sinf(player.vineAng) * 0.9f;
@@ -278,8 +346,27 @@ static void updatePlayer(void) {
         player.vy += GRAVITY;
         if (player.vy > 14.0f) player.vy = 14.0f;
 
+        /* tentar agarrar escada (sobe/desce com setas) */
+        if (up || down) {
+            for (unsigned i = 0; i < NLADDERS; i++) {
+                Ladder *l = &ladders[i];
+                float pcx = player.x + PW / 2;
+                if (fabsf(pcx - l->x) < 16 && player.y + player.h / 2 > l->yTop && player.y < l->yBottom) {
+                    player.onLadder = 1;
+                    player.vx = player.vy = 0;
+                    /* limpa perigos perto da escada para nao morrer ao descer/sair */
+                    for (int hi = 0; hi < 64; hi++) {
+                        Hazard *hz = &hazards[hi];
+                        if (hz->alive && hz->type != 2 && fabsf(hz->x - pcx) < 130)
+                            hz->alive = 0;
+                    }
+                    break;
+                }
+            }
+        }
+
         /* tentar agarrar cipó */
-        if (jump) {
+        if (jump && !player.onLadder) {
             for (int i = 0; i < NVINES; i++) {
                 Vine *v = &vines[i];
                 float pcx = player.x + PW / 2;
@@ -330,7 +417,7 @@ static void updatePlayer(void) {
             }
         }
         /* caiu no "abismo" (fora das plataformas, abaixo do nível) */
-        if (player.y > WORLD_H + 100) killPlayer();
+        if (player.y > LEVEL_BOTTOM + 50) killPlayer();
         (void)wasGround;
     }
 
@@ -341,6 +428,15 @@ static void updatePlayer(void) {
     if (target < 0) target = 0;
     if (target > LEVEL_W - SCREEN_W) target = LEVEL_W - SCREEN_W;
     camX += (target - camX) * 0.15f;
+
+    /* câmera vertical: so desce quando o jogador esta embaixo (caverna) */
+    float targetY = 0;
+    if (player.y + player.h > 520) {
+        targetY = player.y + player.h / 2 - SCREEN_H * 0.6f;
+        if (targetY < 0) targetY = 0;
+        if (targetY > LEVEL_BOTTOM - SCREEN_H) targetY = LEVEL_BOTTOM - SCREEN_H;
+    }
+    camY += (targetY - camY) * 0.15f;
 }
 
 static void updateEnemies(void) {
@@ -425,8 +521,27 @@ static void rect(HDC hdc, int x, int y, int w, int h, COLORREF c) {
 }
 
 static void drawBackground(HDC hdc, int cam) {
+    int cy = (int)camY;
+
+    /* fundo da caverna: escuro */
+    if (cy > 180) {
+        for (int y = 0; y < SCREEN_H; y += 20) {
+            int t = y * 100 / SCREEN_H;
+            rect(hdc, 0, y, SCREEN_W, 20, RGB(15 + t / 8, 10 + t / 10, 18 + t / 8));
+        }
+        /* texturas de rocha */
+        for (int i = 0; i < 40; i++) {
+            unsigned h = (unsigned)(i * 2654435761u + (unsigned)cam * 97u + (unsigned)cy * 13u);
+            int rx = (int)((h % 900) - (cam % 60));
+            int ry = (int)((h >> 8) % 500) - cy + 40;
+            if (rx < -20 || rx > SCREEN_W + 20 || ry < -20 || ry > SCREEN_H + 20) continue;
+            rect(hdc, rx, ry, 14 + (h % 20), 10 + ((h >> 4) % 14), RGB(35, 30, 40));
+        }
+        return;
+    }
+
     /* céu em faixas */
-    for (int y = 0; y < WORLD_H; y += 20) {
+    for (int y = 0; y < SCREEN_H; y += 20) {
         int t = y * 100 / WORLD_H;
         int r = 100 + t / 3, g = 160 + t / 4, b = 220 - t / 5;
         if (r > 255) r = 255; if (g > 255) g = 255;
@@ -435,20 +550,21 @@ static void drawBackground(HDC hdc, int cam) {
     /* árvores ao fundo (parallax) */
     for (int i = -1; i < 12; i++) {
         int tx = i * 220 - (cam / 2) % 220;
-        int ty = 480 - ((i * 37) % 60);
+        int ty = 480 - ((i * 37) % 60) - cy;
         rect(hdc, tx, ty - 120, 14, 120, RGB(30, 90, 40));       /* tronco */
         rect(hdc, tx - 25, ty - 160, 64, 60, RGB(20, 110, 45));   /* copa */
         rect(hdc, tx - 10, ty - 180, 44, 40, RGB(25, 130, 50));
     }
     /* chão distante */
-    rect(hdc, 0, 480, SCREEN_W, WORLD_H - 480, RGB(60, 140, 60));
+    rect(hdc, 0, 480 - cy, SCREEN_W, WORLD_H - 480 + cy, RGB(60, 140, 60));
 }
 
 static void drawPlatforms(HDC hdc, int cam) {
+    int cy = (int)camY;
     for (unsigned i = 0; i < NPLAT; i++) {
         Platform *p = &platforms[i];
-        int x = (int)(p->x - cam), y = (int)p->y;
-        if (x + p->w < 0 || x > SCREEN_W) continue;
+        int x = (int)(p->x - cam), y = (int)(p->y - cy);
+        if (x + p->w < 0 || x > SCREEN_W || y + p->h < 0 || y > SCREEN_H) continue;
         if (p->kind == 0) {
             /* terra: grama + terra */
             rect(hdc, x, y, (int)p->w, 10, RGB(50, 160, 60));
@@ -458,6 +574,10 @@ static void drawPlatforms(HDC hdc, int cam) {
             /* madeira */
             rect(hdc, x, y, (int)p->w, (int)p->h, RGB(140, 95, 50));
             rect(hdc, x, y, (int)p->w, 5, RGB(170, 120, 65));
+        } else if (p->kind == 3) {
+            /* rocha da caverna */
+            rect(hdc, x, y, (int)p->w, (int)p->h, RGB(45, 40, 50));
+            rect(hdc, x, y, (int)p->w, 6, RGB(65, 58, 70));
         } else {
             /* pedra */
             rect(hdc, x, y, (int)p->w, (int)p->h, RGB(110, 110, 115));
@@ -466,10 +586,28 @@ static void drawPlatforms(HDC hdc, int cam) {
     }
 }
 
+static void drawLadders(HDC hdc, int cam) {
+    int cy = (int)camY;
+    for (unsigned i = 0; i < NLADDERS; i++) {
+        Ladder *l = &ladders[i];
+        int x = (int)(l->x - cam);
+        if (x < -20 || x > SCREEN_W + 20) continue;
+        int y1 = (int)(l->yTop - cy), y2 = (int)(l->yBottom - cy);
+        /* trilhos */
+        rect(hdc, x - 6, y1, 4, y2 - y1, RGB(120, 80, 40));
+        rect(hdc, x + 2, y1, 4, y2 - y1, RGB(120, 80, 40));
+        /* degraus */
+        for (int y = y1; y < y2; y += 16)
+            rect(hdc, x - 6, y, 12, 4, RGB(150, 105, 55));
+    }
+}
+
 static void drawWater(HDC hdc, int cam) {
+    if (camY > 150) return; /* agua so na superficie */
+    int cy = (int)camY;
     /* água nos gaps (regiões baixas entre plataformas) */
-    int waterY = 510;
-    rect(hdc, 0, waterY, SCREEN_W, WORLD_H - waterY, RGB(30, 90, 180));
+    int waterY = 510 - cy;
+    rect(hdc, 0, waterY, SCREEN_W, WORLD_H - 510 + cy, RGB(30, 90, 180));
     /* ondulação simples */
     for (int x = 0; x < SCREEN_W; x += 24) {
         int wx = x - (cam % 24);
@@ -478,23 +616,24 @@ static void drawWater(HDC hdc, int cam) {
 }
 
 static void drawVines(HDC hdc, int cam) {
+    int cy = (int)camY;
     for (unsigned i = 0; i < NVINES; i++) {
         Vine *v = &vines[i];
         int x = (int)(v->x - cam);
         if (x < -10 || x > SCREEN_W + 10) continue;
-        rect(hdc, x - 3, (int)v->yTop, 6, (int)(v->yBottom - v->yTop), RGB(60, 130, 50));
-        rect(hdc, x - 1, (int)v->yTop, 2, (int)(v->yBottom - v->yTop), RGB(90, 170, 70));
+        rect(hdc, x - 3, (int)(v->yTop - cy), 6, (int)(v->yBottom - v->yTop), RGB(60, 130, 50));
+        rect(hdc, x - 1, (int)(v->yTop - cy), 2, (int)(v->yBottom - v->yTop), RGB(90, 170, 70));
         /* folhas */
-        rect(hdc, x - 8, (int)v->yTop + 20, 8, 6, RGB(40, 120, 50));
-        rect(hdc, x + 2, (int)v->yTop + 60, 8, 6, RGB(40, 120, 50));
+        rect(hdc, x - 8, (int)(v->yTop - cy) + 20, 8, 6, RGB(40, 120, 50));
+        rect(hdc, x + 2, (int)(v->yTop - cy) + 60, 8, 6, RGB(40, 120, 50));
     }
 }
 
 static void drawGems(HDC hdc, int cam) {
     for (unsigned i = 0; i < NGEM; i++) {
         if (gems[i].taken) continue;
-        int x = (int)(gems[i].x - cam), y = (int)gems[i].y;
-        if (x < -20 || x > SCREEN_W + 20) continue;
+        int x = (int)(gems[i].x - cam), y = (int)(gems[i].y - camY);
+        if (x < -20 || x > SCREEN_W + 20 || y < -20 || y > SCREEN_H + 20) continue;
         int bob = (int)(sin((float)GetTickCount() * 0.005f + i) * 3);
         /* losango */
         rect(hdc, x + 4, y + bob, 8, 8, RGB(0, 220, 220));
@@ -503,7 +642,7 @@ static void drawGems(HDC hdc, int cam) {
 }
 
 static void drawTreasure(HDC hdc, int cam) {
-    int x = (int)(TREASURE_X - cam), y = (int)TREASURE_Y;
+    int x = (int)(TREASURE_X - cam), y = (int)(TREASURE_Y - camY);
     if (x < -80 || x > SCREEN_W + 80) return;
     /* baú */
     rect(hdc, x, y, 60, 40, RGB(120, 70, 30));
@@ -516,7 +655,7 @@ static void drawTreasure(HDC hdc, int cam) {
 }
 
 static void drawEnemy(HDC hdc, Enemy *e, int cam) {
-    int x = (int)(e->x - cam), y = (int)e->y;
+    int x = (int)(e->x - cam), y = (int)(e->y - camY);
     if (x < -60 || x > SCREEN_W + 60) return;
     if (e->type == 1) {
         /* jacaré */
@@ -537,7 +676,7 @@ static void drawEnemy(HDC hdc, Enemy *e, int cam) {
 }
 
 static void drawPlayer(HDC hdc, int cam) {
-    int x = (int)(player.x - cam), y = (int)player.y;
+    int x = (int)(player.x - cam), y = (int)(player.y - camY);
     float h = player.h;
     int bottom = y + (int)h;
     int legSwing = (int)(sin(player.animT * 6.0f) * 4);
@@ -574,8 +713,11 @@ static void drawHazards(HDC hdc, int cam) {
     for (int i = 0; i < 64; i++) {
         Hazard *hz = &hazards[i];
         if (!hz->alive) continue;
-        int x = (int)(hz->x - cam), y = (int)hz->y;
-        if (x < -80 || x > SCREEN_W + 80) continue;
+        int x = (int)(hz->x - cam), y = (int)(hz->y - camY);
+        /* so desenha o que pertence a camada visivel (superficie x caverna) */
+        if (hz->type == 2) { if (camY < 100) continue; }
+        else if (camY > 150) continue;
+        if (x < -80 || x > SCREEN_W + 80 || y < -40 || y > SCREEN_H + 40) continue;
         if (hz->type == 0) {
             /* tronco rolando: corpo + pontas + */
             rect(hdc, x, y + 4, (int)hz->w, hz->h - 8, RGB(120, 75, 35));
@@ -584,7 +726,7 @@ static void drawHazards(HDC hdc, int cam) {
             /* anéis */
             rect(hdc, x + 10, y + 2, 4, hz->h - 4, RGB(90, 55, 25));
             rect(hdc, x + 30, y + 2, 4, hz->h - 4, RGB(90, 55, 25));
-        } else {
+        } else if (hz->type == 1) {
             /* passaro: corpo + asas batendo + bico */
             int flap = (int)(sin((float)GetTickCount() * 0.02f + hz->x) * 6);
             rect(hdc, x + 6, y + 4, hz->w - 12, hz->h - 8, RGB(60, 90, 160));       /* corpo */
@@ -592,6 +734,14 @@ static void drawHazards(HDC hdc, int cam) {
             rect(hdc, x + 2, y - 2 - flap, 12, 6, RGB(80, 120, 190));             /* asa cima */
             rect(hdc, x + 2, y + hz->h - 4 + flap, 12, 6, RGB(80, 120, 190));     /* asa baixo */
             rect(hdc, x + 2, y + 2, 6, 4, RGB(30, 30, 40));                        /* olho */
+        } else if (hz->type == 2) {
+            /* morcego: roxo escuro, asas grandes */
+            int flap = (int)(sin((float)GetTickCount() * 0.025f + hz->x) * 7);
+            rect(hdc, x + 4, y + 4, hz->w - 8, hz->h - 8, RGB(70, 40, 110));       /* corpo */
+            rect(hdc, x, y - 4 - flap, 16, 8, RGB(50, 30, 90));                    /* asa esq */
+            rect(hdc, x + hz->w - 16, y - 4 - flap, 16, 8, RGB(50, 30, 90));       /* asa dir */
+            rect(hdc, x + 8, y + 2, 6, 6, RGB(230, 200, 255));                     /* cara */
+            rect(hdc, x + 2, y + 2, 4, 3, RGB(255, 80, 200));                      /* olho */
         }
     }
 }
@@ -651,6 +801,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             drawBackground(mem, cam);
             drawWater(mem, cam);
             drawPlatforms(mem, cam);
+            drawLadders(mem, cam);
             drawVines(mem, cam);
             drawGems(mem, cam);
             drawTreasure(mem, cam);

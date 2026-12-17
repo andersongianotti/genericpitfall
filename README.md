@@ -18,7 +18,15 @@ Você é um explorador na selva: corra, pule, balance nos cipós, desvie de jaca
 
 - **Troncos rolando** atravessam o chão — pule por cima deles
 - **Passarinhos** voam baixo em sua direção — **agache** (`↓`) para passar embaixo
-- Jacarés, escorpiões, troncos e pássaros todos custam uma vida
+- **Morcegos** na caverna voam na sua direção — **agache** para passar embaixo
+- Jacarés, escorpiões, troncos, pássaros e morcegos todos custam uma vida
+
+### A caverna
+
+- No meio do nível existe uma **escada** descendo para uma caverna subterrânea
+- Suba e desça pela escada normalmente (use `↑`/`↓` ou `W`/`S`)
+- Dentro da caverna: **escorpiões** para pular e **morcegos** para agachar
+- O fundo da tela apaga ao entrar — use a escada para voltar à superfície
 
 ### Dicas
 
