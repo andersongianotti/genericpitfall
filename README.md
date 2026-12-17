@@ -10,8 +10,15 @@ Você é um explorador na selva: corra, pule, balance nos cipós, desvie de jaca
 |---|---|
 | `←` / `→` ou `A` / `D` | Mover |
 | `Espaço`, `↑` ou `W` | Pular — perto de um cipó, agarra e balança |
+| `↓` (seta para baixo) | Agachar — desvie de passarinhos |
 | `Esc` | Sair |
 | `Enter` | Reiniciar (telas de fim de jogo / vitória) |
+
+### Perigos
+
+- **Troncos rolando** atravessam o chão — pule por cima deles
+- **Passarinhos** voam baixo em sua direção — **agache** (`↓`) para passar embaixo
+- Jacarés, escorpiões, troncos e pássaros todos custam uma vida
 
 ### Dicas
 

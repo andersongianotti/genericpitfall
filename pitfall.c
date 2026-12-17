@@ -94,12 +94,15 @@ static Gem gems[] = {
 
 #define PW 20.0f
 #define PH 34.0f
+#define PH_CROUCH 20.0f
 
 typedef struct {
     float x, y, vx, vy;
     int onGround;
     int onVine;
-    float vineX, vineY;      /* ponto de ancoragem do cipó */
+    int crouch;
+    float h;               /* altura atual (agacha encolhe) */
+    float vineX, vineY;    /* ponto de ancoragem do cipó */
     float vineLen, vineAng, vineAngVel;
     int facing;
     float animT;
@@ -112,11 +115,90 @@ static int deathTimer, winTimer;
 static DWORD startTime;
 static int won;
 
+static unsigned rngState = 999331;
+static unsigned rnd(void) {
+    rngState = rngState * 1103515245u + 12345u;
+    return (rngState >> 16) & 0x7FFF;
+}
+
+static int overlap(float ax, float ay, float aw, float ah,
+                   float bx, float by, float bw, float bh);
+static void killPlayer(void);
+
+/* ---------- perigos: troncos rolando e passarinhos ---------- */
+
+typedef struct { float x, y, w, h, vx; int type, alive; } Hazard;
+/* type 0 = tronco rolando no chao, 1 = passaro voando */
+
+static Hazard hazards[64];
+static int logTimer = 200, birdTimer = 150;
+
+/* topo do chao (plataformas kind 0) na posicao x; -1 se for gap/agua */
+static float groundTopAt(float x) {
+    float top = -1;
+    for (unsigned i = 0; i < NPLAT; i++) {
+        Platform *p = &platforms[i];
+        if (p->kind == 0 && x >= p->x + 20 && x <= p->x + p->w - 20) {
+            if (top < 0 || p->y < top) top = p->y;
+        }
+    }
+    return top;
+}
+
+static void spawnHazard(int type) {
+    for (int i = 0; i < 64; i++) {
+        if (hazards[i].alive) continue;
+        Hazard *hz = &hazards[i];
+        hz->alive = 1;
+        hz->type = type;
+        hz->x = camX + SCREEN_W + 60 + (rnd() % 200);
+        if (hz->x > LEVEL_W - 100) hz->x = LEVEL_W - 100;
+        if (type == 0) {
+            /* tronco: so nasce se tiver chao embaixo */
+            float gy = groundTopAt(hz->x);
+            if (gy < 0) { hz->alive = 0; return; }
+            hz->w = 55; hz->h = 22;
+            hz->y = gy - hz->h;
+            hz->vx = -(3.2f + (rnd() % 18) / 10.0f); /* rola p/ esquerda */
+        } else {
+            /* passaro: voa baixo, na altura da cabeca */
+            hz->w = 26; hz->h = 14;
+            hz->y = 415 + (rnd() % 35);  /* 415..449: em pe pega, agachado passa */
+            hz->vx = -(4.0f + (rnd() % 30) / 10.0f);
+        }
+        return;
+    }
+}
+
+static void updateHazards(void) {
+    /* spawna */
+    if (--logTimer <= 0) {
+        logTimer = 260 + (rnd() % 220);
+        spawnHazard(0);
+    }
+    if (--birdTimer <= 0) {
+        birdTimer = 320 + (rnd() % 300);
+        spawnHazard(1);
+    }
+    for (int i = 0; i < 64; i++) {
+        Hazard *hz = &hazards[i];
+        if (!hz->alive) continue;
+        hz->x += hz->vx;
+        if (hz->x < camX - 140) { hz->alive = 0; continue; }
+        /* colisao com o jogador */
+        if (overlap(player.x, player.y, PW, player.h, hz->x, hz->y, hz->w, hz->h)) {
+            killPlayer();
+        }
+    }
+}
+
 static void resetPlayer(void) {
     player.x = 60; player.y = 480 - PH;
     player.vx = player.vy = 0;
     player.onGround = 0;
     player.onVine = 0;
+    player.crouch = 0;
+    player.h = PH;
     player.facing = 1;
     player.animT = 0;
     camX = 0;
@@ -141,6 +223,15 @@ static void updatePlayer(void) {
     int left  = (GetAsyncKeyState(VK_LEFT)  || GetAsyncKeyState('A')) ? 1 : 0;
     int right = (GetAsyncKeyState(VK_RIGHT) || GetAsyncKeyState('D')) ? 1 : 0;
     int jump  = (GetAsyncKeyState(VK_SPACE) || GetAsyncKeyState(VK_UP) || GetAsyncKeyState('W')) ? 1 : 0;
+    int down  = (GetAsyncKeyState(VK_DOWN)) ? 1 : 0;
+
+    /* agachar: so no chao; pular levanta */
+    if (!player.onVine) {
+        if (jump && player.onGround) player.crouch = 0;
+        else if (down && player.onGround && player.vy >= 0) player.crouch = 1;
+        else if (!down) player.crouch = 0;
+        player.h = player.crouch ? PH_CROUCH : PH;
+    }
 
     if (player.onVine) {
         /* pêndulo no cipó */
@@ -153,7 +244,7 @@ static void updatePlayer(void) {
         if (player.vineAng < -1.2f) { player.vineAng = -1.2f; player.vineAngVel *= -0.4f; }
 
         player.x = player.vineX + player.vineLen * sinf(player.vineAng) - PW / 2;
-        player.y = player.vineY + player.vineLen * cosf(player.vineAng) - PH / 2;
+        player.y = player.vineY + player.vineLen * cosf(player.vineAng) - player.h / 2;
 
         if (jump) {
             /* solta com impulso */
@@ -167,9 +258,9 @@ static void updatePlayer(void) {
             /* mantém pendurado */
         }
         /* desce do cipó se chegar no chão */
-        if (player.y + PH >= WORLD_H - 80 && player.vineY > 400) {
+        if (player.y + player.h >= WORLD_H - 80 && player.vineY > 400) {
             player.onVine = 0;
-            player.y = WORLD_H - 80 - PH;
+            player.y = WORLD_H - 80 - player.h;
             player.vy = 0;
         }
     } else {
@@ -192,12 +283,12 @@ static void updatePlayer(void) {
             for (int i = 0; i < NVINES; i++) {
                 Vine *v = &vines[i];
                 float pcx = player.x + PW / 2;
-                if (fabsf(pcx - v->x) < 16 && player.y + PH / 2 > v->yTop && player.y < v->yBottom) {
+                if (fabsf(pcx - v->x) < 16 && player.y + player.h / 2 > v->yTop && player.y < v->yBottom) {
                     player.onVine = 1;
                     player.vineX = v->x;
                     player.vineY = v->yTop;
                     float dx = pcx - v->x;
-                    float dy = (player.y + PH / 2) - v->yTop;
+                    float dy = (player.y + player.h / 2) - v->yTop;
                     player.vineLen = sqrtf(dx * dx + dy * dy);
                     if (player.vineLen < 20) player.vineLen = 20;
                     if (player.vineLen > 300) player.vineLen = 300;
@@ -215,7 +306,7 @@ static void updatePlayer(void) {
         if (player.x > LEVEL_W - PW) player.x = LEVEL_W - PW;
         for (unsigned i = 0; i < NPLAT; i++) {
             Platform *p = &platforms[i];
-            if (overlap(player.x, player.y, PW, PH, p->x, p->y, p->w, p->h)) {
+            if (overlap(player.x, player.y, PW, player.h, p->x, p->y, p->w, p->h)) {
                 if (player.vx > 0) player.x = p->x - PW;
                 else if (player.vx < 0) player.x = p->x + p->w;
             }
@@ -227,9 +318,9 @@ static void updatePlayer(void) {
         player.y += player.vy;
         for (unsigned i = 0; i < NPLAT; i++) {
             Platform *p = &platforms[i];
-            if (overlap(player.x, player.y, PW, PH, p->x, p->y, p->w, p->h)) {
+            if (overlap(player.x, player.y, PW, player.h, p->x, p->y, p->w, p->h)) {
                 if (player.vy > 0) {
-                    player.y = p->y - PH;
+                    player.y = p->y - player.h;
                     player.vy = 0;
                     player.onGround = 1;
                 } else if (player.vy < 0) {
@@ -260,20 +351,20 @@ static void updateEnemies(void) {
         if (e->x < e->xMin) { e->x = e->xMin; e->dir = 1; }
         if (e->x + e->w > e->xMax) { e->x = e->xMax - e->w; e->dir = -1; }
         /* colisão com jogador */
-        if (overlap(player.x, player.y, PW, PH, e->x, e->y, e->w, e->h)) {
+        if (overlap(player.x, player.y, PW, player.h, e->x, e->y, e->w, e->h)) {
             killPlayer();
         }
     }
     /* gemas */
     for (unsigned i = 0; i < NGEM; i++) {
-        if (!gems[i].taken && overlap(player.x, player.y, PW, PH,
+        if (!gems[i].taken && overlap(player.x, player.y, PW, player.h,
                                    gems[i].x, gems[i].y, 16, 16)) {
             gems[i].taken = 1;
             score += 100;
         }
     }
     /* tesouro */
-    if (overlap(player.x, player.y, PW, PH, TREASURE_X - 30, TREASURE_Y - 30, 60, 60)) {
+    if (overlap(player.x, player.y, PW, player.h, TREASURE_X - 30, TREASURE_Y - 30, 60, 60)) {
         if (!won) {
             won = 1;
             gameState = 2;
@@ -287,6 +378,7 @@ static void gameLogic(void) {
     if (gameState == 0) {
         updatePlayer();
         updateEnemies();
+        updateHazards();
     } else if (gameState == 1) {
         deathTimer++;
         if (deathTimer > 90) {
@@ -299,6 +391,8 @@ static void gameLogic(void) {
             /* reinicia */
             for (unsigned i = 0; i < NGEM; i++) gems[i].taken = 0;
             for (unsigned i = 0; i < NENEMY; i++) enemies[i].alive = 1;
+            for (int i = 0; i < 64; i++) hazards[i].alive = 0;
+            logTimer = 200; birdTimer = 150;
             score = 0; lives = 3; won = 0;
             resetPlayer();
             gameState = 0;
@@ -308,6 +402,8 @@ static void gameLogic(void) {
         if (GetAsyncKeyState(VK_RETURN)) {
             for (unsigned i = 0; i < NGEM; i++) gems[i].taken = 0;
             for (unsigned i = 0; i < NENEMY; i++) enemies[i].alive = 1;
+            for (int i = 0; i < 64; i++) hazards[i].alive = 0;
+            logTimer = 200; birdTimer = 150;
             score = 0; lives = 3; won = 0;
             resetPlayer();
             gameState = 0;
@@ -442,22 +538,62 @@ static void drawEnemy(HDC hdc, Enemy *e, int cam) {
 
 static void drawPlayer(HDC hdc, int cam) {
     int x = (int)(player.x - cam), y = (int)player.y;
+    float h = player.h;
+    int bottom = y + (int)h;
     int legSwing = (int)(sin(player.animT * 6.0f) * 4);
-    /* pernas */
-    rect(hdc, x + 4, y + PH - 10 + (player.onGround ? legSwing : 0), 5, 10 - (player.onGround ? legSwing : 0), RGB(60, 60, 160));
-    rect(hdc, x + 11, y + PH - 10 - (player.onGround ? legSwing : 0), 5, 10 + (player.onGround ? legSwing : 0), RGB(60, 60, 160));
+    int legH = (int)(h * 0.32f);
+    int bodyH = (int)(h * 0.40f);
+    int headH = h - legH - bodyH;
+    int bodyTop = bottom - legH - bodyH;
+    int headTop = bottom - legH - bodyH - headH;
+
+    if (!player.crouch) {
+        /* pernas */
+        rect(hdc, x + 4, bottom - legH + (player.onGround ? legSwing : 0), 5, legH - (player.onGround ? legSwing : 0), RGB(60, 60, 160));
+        rect(hdc, x + 11, bottom - legH - (player.onGround ? legSwing : 0), 5, legH + (player.onGround ? legSwing : 0), RGB(60, 60, 160));
+    } else {
+        /* agachado: pernas dobradas */
+        rect(hdc, x + 3, bottom - legH + 6, 7, legH - 6, RGB(60, 60, 160));
+        rect(hdc, x + 10, bottom - legH + 6, 7, legH - 6, RGB(60, 60, 160));
+    }
     /* corpo */
-    rect(hdc, x + 2, y + 10, PW - 4, PH - 22, RGB(200, 60, 50));
-    /* braços */
-    rect(hdc, x - 2, y + 12, 4, 12, RGB(200, 140, 100));
-    rect(hdc, x + PW - 2, y + 12, 4, 12, RGB(200, 140, 100));
-    /* cabeça */
-    rect(hdc, x + 3, y, PW - 6, 12, RGB(220, 170, 130));
+    rect(hdc, x + 2, bodyTop, PW - 4, bodyH, RGB(200, 60, 50));
+    /* bracos */
+    rect(hdc, x - 2, bodyTop + 2, 4, bodyH - 4, RGB(200, 140, 100));
+    rect(hdc, x + PW - 2, bodyTop + 2, 4, bodyH - 4, RGB(200, 140, 100));
+    /* cabeca */
+    rect(hdc, x + 3, headTop, PW - 6, headH, RGB(220, 170, 130));
     /* olho */
-    rect(hdc, x + (player.facing > 0 ? PW - 9 : 4), y + 4, 4, 4, RGB(20, 20, 20));
-    /* chapéu de safari */
-    rect(hdc, x + 1, y - 4, PW - 2, 5, RGB(170, 130, 70));
-    rect(hdc, x + 3, y - 8, PW - 6, 5, RGB(190, 150, 85));
+    rect(hdc, x + (player.facing > 0 ? PW - 9 : 4), headTop + 4, 4, 4, RGB(20, 20, 20));
+    /* chapeu de safari */
+    rect(hdc, x + 1, headTop - 4, PW - 2, 5, RGB(170, 130, 70));
+    rect(hdc, x + 3, headTop - 8, PW - 6, 5, RGB(190, 150, 85));
+}
+
+static void drawHazards(HDC hdc, int cam) {
+    for (int i = 0; i < 64; i++) {
+        Hazard *hz = &hazards[i];
+        if (!hz->alive) continue;
+        int x = (int)(hz->x - cam), y = (int)hz->y;
+        if (x < -80 || x > SCREEN_W + 80) continue;
+        if (hz->type == 0) {
+            /* tronco rolando: corpo + pontas + */
+            rect(hdc, x, y + 4, (int)hz->w, hz->h - 8, RGB(120, 75, 35));
+            rect(hdc, x, y, (int)hz->w, 6, RGB(150, 100, 55));
+            rect(hdc, x, y + hz->h - 6, (int)hz->w, 6, RGB(150, 100, 55));
+            /* anéis */
+            rect(hdc, x + 10, y + 2, 4, hz->h - 4, RGB(90, 55, 25));
+            rect(hdc, x + 30, y + 2, 4, hz->h - 4, RGB(90, 55, 25));
+        } else {
+            /* passaro: corpo + asas batendo + bico */
+            int flap = (int)(sin((float)GetTickCount() * 0.02f + hz->x) * 6);
+            rect(hdc, x + 6, y + 4, hz->w - 12, hz->h - 8, RGB(60, 90, 160));       /* corpo */
+            rect(hdc, x + hz->w - 8, y + 2, 10, 8, RGB(240, 180, 60));            /* bico/face */
+            rect(hdc, x + 2, y - 2 - flap, 12, 6, RGB(80, 120, 190));             /* asa cima */
+            rect(hdc, x + 2, y + hz->h - 4 + flap, 12, 6, RGB(80, 120, 190));     /* asa baixo */
+            rect(hdc, x + 2, y + 2, 6, 4, RGB(30, 30, 40));                        /* olho */
+        }
+    }
 }
 
 static void drawHUD(HDC hdc) {
@@ -476,6 +612,10 @@ static void drawHUD(HDC hdc) {
         COLORREF c = i < lives ? RGB(255, 60, 60) : RGB(90, 30, 30);
         rect(hdc, 10 + i * 26, 40, 18, 18, c);
     }
+
+    /* controles */
+    SetTextColor(hdc, RGB(255, 255, 255));
+    TextOutA(hdc, 10, SCREEN_H - 20, "A/D anda | ESPACO pula | SETA BAIXO abaixa", 44);
 
     /* mensagens */
     if (gameState == 1) {
@@ -515,6 +655,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             drawGems(mem, cam);
             drawTreasure(mem, cam);
             for (unsigned i = 0; i < NENEMY; i++) drawEnemy(mem, &enemies[i], cam);
+            drawHazards(mem, cam);
             drawPlayer(mem, cam);
             drawHUD(mem);
 
